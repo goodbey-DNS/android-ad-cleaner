@@ -8,8 +8,9 @@
 退出码：0 全部杀死、1 有存活 / 无测试 / 可疑 / 段错误、2 用错或 mutmut 自己没跑完。
 `--summary <文件>` 把一节 markdown（含 pragma 计数）追加进去，CI 用它写 job summary。
 
-`--since <ref>` 只跑 `git diff --name-only <ref>` 里落进映射表的模块；改动落在表外时
-逐条报出来（数据改动与未立项的模块不在判据范围内，但要看得到）。行级筛选交给 mutmut 自己：
+`--since <ref>` 跑 `git diff --name-only <ref>` 里落进映射表的模块，加上由改动测试文件按
+映射表反查拉起的模块（#1531）；改动落在表外时逐条报出来（数据改动与未立项的模块不在判据
+范围内，但要看得到），两类来源分开写到 stderr。行级筛选交给 mutmut 自己：
 它按文件内容哈希重算 mutant、按 span 比对新旧，有缓存时只重测试改动行产生的那些（实测单行
 0.75 s）；冷缓存时退化成该模块的全量（实测 schema 8.1 s）。
 
@@ -26,6 +27,7 @@
 生成不出可杀的 mutant；mutation 回答「执行到的代码有没有断言守得住」，空覆盖只有它看得见。
 PR 判据是两条都过，等价变异体是 mutation 侧唯一的豁免。
 """
+import hashlib
 import json
 import os
 import shutil
@@ -33,6 +35,7 @@ import subprocess
 import sys
 from pathlib import Path
 from collections.abc import Sequence
+from typing import NamedTuple
 
 try:
     from . import mutation_scope
@@ -42,29 +45,34 @@ except ImportError:             # 直接跑文件时 sys.path[0] 就是 devtools
 # 一个模块组一个工作目录：mutmut 用 mtime 判「这份副本还没变异」，共用目录时上一轮拷成
 # 普通副本的文件会被当成都已变异，直接跑出 0 个 mutant。
 WORKDIR = Path(".mutmut")
+# 组名超过这个长度就换成模块集合的摘要：一次判几十个模块时拼出来的目录名会超过文件名上限。
+MAX_SLUG = 80
+GROUP_DIGEST = 12
 # 仓库根：`src` 镜像按它生成链接，测试传临时目录时仍然指回真源码。
 ROOT = Path(__file__).resolve().parents[1]
-# 进 `src` 视角的三个包（#1429、#1430）：`tool` 落在 `src/` 根上，`gui` 落在 `src/gui/`，
-# `aac_android` 落在 `src/aac_android/`。手机版替换层不在仓库根（Chaquopy 的 sourceSets 要求它留在
-# `android/app/src/main/python/` 下），这里只把它的基目录映射过来。
+# 进 `src` 视角的四个包（#1429、#1430、#1515）：`tool` 落在 `src/` 根上，`gui` 落在 `src/gui/`，
+# `aac_android` 落在 `src/aac_android/`，`devtools` 落在 `src/devtools/`。手机版替换层不在仓库根（Chaquopy
+# 的 sourceSets 要求它留在 `android/app/src/main/python/` 下），这里只把它的基目录映射过来。
 PACKAGE_BASES = {
     "tool": Path("tool"),
     "gui": Path("gui"),
     "aac_android": Path("android/app/src/main/python/aac_android"),
+    "devtools": Path("devtools"),
 }
-# 保持 tool、gui、aac_android 的顺序：字典按插入序迭代，镜像与映射都以这个顺序遍历。
+# 保持 tool、gui、aac_android、devtools 的顺序：字典按插入序迭代，镜像与映射都以这个顺序遍历。
 SOURCE_PACKAGES = tuple(PACKAGE_BASES)
 # 仓库根的数据目录，副本里要按 `src` 视角放一份：`gui/app.py` 用 `__file__` 的两级 dirname
 # 定 `toolpath.BASE`，在副本里那是 `mutants/src`，读根目录数据的用例（`Api.env()` 的
 # `images/dev-*`）才会在那里找。数据本身由 `ALSO_COPY` 拷进 `mutants/src/`。
 ROOT_DATA = ("images",)
 # 工作目录里指向仓库根的符号链接：mutmut 只认识 cwd 下的相对路径。
+# `devtools` 不在这里：它只以 `src/devtools/` 的镜像进副本（#1515）。留一条根级链接会让测试
+# `from devtools import …` 优先命中未变异的原件，mutation 对 devtools 失去区分力。
 LINKS = {
     "tool": "tool",
     "tests": "tests",
     "recipes": "recipes",
     "docs": "docs",
-    "devtools": "devtools",
     "recipe_lib": "recipe_lib",
     "gui": "gui",
     # 开发者模式的引导截图：`app.Api.env()` 从 `images/` 列出 `dev-*`，副本里缺它就会红
@@ -73,7 +81,8 @@ LINKS = {
 # 变异副本里跑测试要读到的东西。`mutants/` 下的测试会以它为根，缺一项就在收集期报错。
 # `images` 拷两份：一份落在 `mutants/`（`toolpath.BASE` 按 `mutants/gui` 算时的视角），
 # 一份落在 `mutants/src/`（按 `mutants/src/gui` 算时的视角），见 `ROOT_DATA`。
-ALSO_COPY = ["recipe_lib", "recipes", "docs", "devtools", "gui", "images", "src/images"]
+# `devtools` 不拷真副本：它走 `src/devtools/` 镜像（#1515），否则 `mutants/devtools` 会盖过镜像。
+ALSO_COPY = ["recipe_lib", "recipes", "docs", "gui", "images", "src/images"]
 # `on_dependency_change` 必须是 `rerun`（默认 `warn`）：mutmut 用 git 比上次全量跑时的提交，
 # 非 `.py` 文件变了只警告、保留旧裁决。本仓测试大量读 `recipes/`、`docs/`、`recipe_lib/`，
 # 改了 recipe 却不重跑，`catalog/schema` 与 `recipe_source` 会拿旧结论报绿。
@@ -108,8 +117,16 @@ def workdir_for(modules: Sequence[str]) -> Path:
 
     `gui/` 的模块保留前缀（`.mutmut/gui_tasks`）：两侧可能出现同名模块，共用目录会让上一轮的
     副本被当成已变异。
+
+    组名超长时改用模块集合的摘要：一次判几十个模块（改到一大片 `tool/` 的 PR 就是）拼出来的
+    目录名会超过文件名上限（Linux 单段 255 字节，报 `Errno 36`）。摘要按集合算、不看顺序，
+    同一组每轮同名，判定缓存照旧复用。
     """
-    return WORKDIR / "-".join(_slug(module) for module in modules)
+    slug = "-".join(_slug(module) for module in modules)
+    if len(slug) > MAX_SLUG:
+        digest = hashlib.sha1("\0".join(sorted(_slug(module) for module in modules)).encode())
+        slug = "group-" + digest.hexdigest()[:GROUP_DIGEST]
+    return WORKDIR / slug
 
 
 def _slug(module: str) -> str:
@@ -132,13 +149,14 @@ def link_sources(workdir: Path) -> None:
 
 
 def _mirror_sources(src: Path) -> None:
-    """`tool/`、`gui/` 与手机版 `aac_android/` 的镜像：目录真建、文件逐条链接，跳过 `__pycache__`。
+    """`tool/`、`gui/`、手机版 `aac_android/` 与 `devtools/` 的镜像：目录真建、文件逐条链接，跳过 `__pycache__`。
 
     mutmut 的 `os.walk` 不跟随目录符号链接（`followlinks=False`），所以不能放一条 `src -> tool`
-    或 `src -> gui`：目录链接下它会报「0 files mutated」。镜像把三个包放进同一个视角——`tool/`
+    或 `src -> gui`：目录链接下它会报「0 files mutated」。镜像把四个包放进同一个视角——`tool/`
     的条目落在 `src/` 根上（测试按顶层包名 import），`gui/` 的条目落在 `src/gui/`（测试按
     `from gui import …`），`aac_android/` 的条目落在 `src/aac_android/`（测试按
-    `from aac_android import …`；产品路径在 `android/app/src/main/python/` 下，见 `PACKAGE_BASES`）。
+    `from aac_android import …`；产品路径在 `android/app/src/main/python/` 下，见 `PACKAGE_BASES`），
+    `devtools/` 的条目落在 `src/devtools/`（测试按 `from devtools import …`）。
     每次按目录列表现生成，新增顶层模块自动进来。
     """
     if src.is_symlink() or src.is_file():
@@ -260,19 +278,47 @@ def changed_paths(ref: str) -> list[str]:
     return [line for line in completed.stdout.splitlines() if line]
 
 
-def scope_of(ref: str) -> tuple[list[str], list[str]]:
-    """改动面分成两份：落进映射表的模块，以及没落的 `tool/` / `gui/` / 手机版模块（后者只作可见性提示）。
+class Scope(NamedTuple):
+    """`--since` 的改动面：两类来源分开留，输出才能说清是模块改动还是测试改动拉起来的（#1531）。"""
 
-    `gui/` 里界壳文件、harmony 三份、手机版替换层里还没有行的模块都会逐条报出来：缺席要看得见
-    （#1429、#1430）。
+    changed: list[str]
+    pulled: list[str]
+    unmapped: list[str]
+
+    @property
+    def modules(self) -> list[str]:
+        """本次要跑的模块：先模块路径改到的，再测试文件反查补上的，两类之间已去重。"""
+        return self.changed + self.pulled
+
+
+def scope_of(ref: str) -> Scope:
+    """改动面：落进映射表的模块（含由改动测试文件反查拉起的），以及没落的模块（后者只作可见性提示）。
+
+    `gui/` 里界壳文件、harmony 三份、手机版替换层里还没有行的模块、`devtools/` 的生成器与自指两份
+    都会逐条报出来：缺席要看得见（#1429、#1430、#1515）。只改 `tests/` 的 PR 靠反查看不见模块路径，
+    反查结果因此与模块改动取并集，去重时模块路径在前（#1531）。
     """
     paths = changed_paths(ref)
-    modules = mutation_scope.modules_in_paths(paths)
-    roots = ("tool/", "gui/", mutation_scope.ANDROID_PREFIX)
+    changed = mutation_scope.modules_in_paths(paths)
+    pulled = [module for module in mutation_scope.modules_for_tests(paths)
+              if module not in changed]
+    roots = ("tool/", "gui/", "devtools/", mutation_scope.ANDROID_PREFIX)
     unmapped = [path for path in paths
                 if path.startswith(roots) and path.endswith(".py")
-                and path not in modules]
-    return modules, unmapped
+                and path not in changed]
+    return Scope(changed, pulled, unmapped)
+
+
+def scope_notes(scope: Scope) -> list[str]:
+    """`--since` 写到 stderr 的诊断行：表外逐条报，两类来源分开列，失败时知道该看哪一侧的 diff。"""
+    notes = []
+    if scope.unmapped:
+        notes.append(f"改动里有不在映射表的模块（本次不判）：{' '.join(scope.unmapped)}")
+    if scope.changed:
+        notes.append(f"改到的模块：{' '.join(scope.changed)}")
+    if scope.pulled:
+        notes.append(f"由测试改动拉起的模块：{' '.join(scope.pulled)}")
+    return notes
 
 
 PRAGMA = "# pragma: no mutate"
@@ -323,14 +369,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         summary_path = Path(args[at + 1])
         del args[at:at + 2]
-    unmapped: list[str] = []
     if args[:1] == ["--since"]:
         if len(args) != 2:
             print("--since 要带一个 ref", file=sys.stderr)
             return 2
-        modules, unmapped = scope_of(args[1])
-        if unmapped:
-            print(f"改动里有不在映射表的模块（本次不判）：{' '.join(unmapped)}", file=sys.stderr)
+        scope = scope_of(args[1])
+        for note in scope_notes(scope):
+            print(note, file=sys.stderr)
+        modules = scope.modules
         if not modules:
             print("改动没有落在映射表里的模块，没有要跑的 mutant")
             return 0

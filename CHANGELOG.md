@@ -8,6 +8,7 @@
 
 - appops 解析认「Uid mode:」前缀，ColorOS 等机型的通知写回与载荷行不再被跳过（#1466）
 - 同族参考脚本按版本分量对齐：设备只报到 11.0.0 时也能选上录在 11.0.0.111 的一份（#1428）
+- 25060RK16C 在 HyperOS 4 上浏览器设置入口改走「菜单 → 设置」，HyperOS 2 路径保持不变（#1527）
 
 ### 内部
 
@@ -20,6 +21,32 @@
 - 手机版替换层的 `inproc` 存活清零并进变异映射表（#1510，ADR-0043）
 - 手机版替换层的 `u2` 存活清零并进变异映射表（#1511，ADR-0043）
 - 手机版替换层第一段落定，第二段 `main`/`bridge` 记表外缺口、`updates` 过判据（#1512，ADR-0043）
+- devtools 进变异镜像、摘掉未变异真副本，`check_ticket_ref` 存活清零并进映射表（#1515，ADR-0043）
+- 导入 devtools 的测试按用例回填 sys.path / sys.modules / 标准流，防改写漏进变异子进程（#1516，ADR-0043）
+- devtools 的 `commits` 与三份 `check_*` 存活清零并进变异映射表（#1517，ADR-0043）
+- `glob_scan` / `script_surface` 存活清零并进变异映射表（#1518，ADR-0043）
+- `test_anchors` / `unittest_summary` 存活清零并进变异映射表（#1519，ADR-0043）
+- devtools 的 `gh` / `claim` / `stale` 存活清零并进变异映射表（#1520，ADR-0043）
+- `typecheck_recipes` 实测不达变异判据，登记为 devtools 表外缺口（#1521，ADR-0043）
+- devtools 的 followup / triage_audit / release_* 存活清零并进映射表（#1522，ADR-0043）
+- ADR-0043 增 devtools 一节：范围三档、各模块结论与表外缺口（#1523，ADR-0043）
+- 只改测试的 PR 按映射表反查拉起受影响模块并跑变异（#1531，ADR-0043）
+- 渠道判定族：`channel_decide` / `channel_arrive` 进表，`chan_fast` 记表外缺口（#1533，ADR-0043）
+- `phone/session` 存活清零进映射表，`phone/toggler` 记表外缺口（#1534，ADR-0043）
+- `adb_link` / `huawei_channels` 存活清零并进变异映射表（#1535，ADR-0043）
+- 读屏基础族：`fast` / `wait` / `captures` 存活清零并进映射表，`row` 记表外缺口（#1536，ADR-0043）
+- 渠道判定族二：批处理 / 拨动 / 隐藏名单 / 屏幕快照四份存活清零并进映射表（#1537，ADR-0043）
+- 数据与词表：`entries` / `vocab` 存活清零并进映射表（#1544，ADR-0043）
+- 观测基座 `phone/screen` 存活清零并进映射表（#1538，ADR-0043）
+- 手机导航、弹窗与启动落点三份模块存活清零并进变异映射表（#1539，ADR-0043）
+- 脚本工具面四份 `adapt`/`explore`/`recipe_audit`/`verify_ledger` 清零进表（#1545，ADR-0043）
+- `phone/connection` / `settings_search` / `ui_session` 存活清零进表（#1540，ADR-0043）
+- catalog 装载内核 `loader` 存活清零并进变异映射表（#1541，ADR-0043）
+- 杂项：`stdio`/`troubleshooting`/`backups` 清零进表，`run` 记表外缺口（#1546，ADR-0043）
+- 零变异节点 9 份（geometry / phone 壳 / recipe 转发壳）实测无可变异，不入映射表（#1547，ADR-0043）
+- 脚本运行时与唯一装载入口存活清零并进变异映射表（#1543，ADR-0043）
+- catalog 解释器与启动命令存活清零并进变异映射表（#1542，ADR-0043）
+- 变异工作目录名超长时改用摘要，一次判几十个模块不再撞文件名上限（#1445）
 
 ## 0.4.5 · 2026-11-18
 
